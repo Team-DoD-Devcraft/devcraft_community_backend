@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import healthRoutes from "./routes/health.routes.js";
+import { config } from "./config/env.js";
 
 const app = express();
 
@@ -10,15 +11,9 @@ const app = express();
 app.use(helmet());
 
 // CORS configuration
-const allowedOrigins = (
-  process.env.FRONTEND_URL || "http://localhost:5173"
-)
-  .split(",")
-  .map((origin) => origin.trim());
-
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: config.frontendOrigins,
   })
 );
 
