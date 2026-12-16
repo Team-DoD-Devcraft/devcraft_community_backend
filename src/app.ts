@@ -1,3 +1,4 @@
+```typescript
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -22,6 +23,12 @@ app.use(
   })
 );
 
+// Parse JSON request bodies
+app.use(express.json({ limit: "10kb" }));
+
+// Health check route (excluded from rate limiting)
+app.use("/api/health", healthRoutes);
+
 // Limit excessive API requests
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -34,13 +41,8 @@ const apiLimiter = rateLimit({
   },
 });
 
-app.use(apiLimiter);
-
-// Parse JSON request bodies
-app.use(express.json({ limit: "10kb" }));
-
-// Health check route
-app.use("/api/health", healthRoutes);
+// Apply rate limiting to application API routes
+app.use("/api", apiLimiter);
 
 // Basic test route
 app.get("/", (_req, res) => {
@@ -51,3 +53,4 @@ app.get("/", (_req, res) => {
 });
 
 export default app;
+```
