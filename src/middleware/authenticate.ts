@@ -41,16 +41,28 @@ export function authenticate(req: Request, res: Response, next: NextFunction): v
       throw new Error("Unsupported token algorithm");
     }
     if (!payload || typeof payload !== "object") throw new Error("Malformed claims");
-    const claims = payload as { sub?: unknown; iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown; name?: unknown };
+    const claims = payload as {
+      sub?: unknown;
+      iss?: unknown;
+      aud?: unknown;
+      exp?: unknown;
+      nbf?: unknown;
+      name?: unknown;
+    };
     const now = Math.floor(Date.now() / 1000);
-    const audienceMatches = claims.aud === config.authJwtAudience ||
+    const audienceMatches =
+      claims.aud === config.authJwtAudience ||
       (Array.isArray(claims.aud) && claims.aud.includes(config.authJwtAudience));
     if (
-      typeof claims.sub !== "string" || !claims.sub.trim() ||
-      claims.iss !== config.authJwtIssuer || !audienceMatches ||
-      typeof claims.exp !== "number" || claims.exp <= now ||
+      typeof claims.sub !== "string" ||
+      !claims.sub.trim() ||
+      claims.iss !== config.authJwtIssuer ||
+      !audienceMatches ||
+      typeof claims.exp !== "number" ||
+      claims.exp <= now ||
       (typeof claims.nbf === "number" && claims.nbf > now)
-    ) throw new Error("Invalid token claims");
+    )
+      throw new Error("Invalid token claims");
 
     const signatureValid = verifySignature(
       "RSA-SHA256",

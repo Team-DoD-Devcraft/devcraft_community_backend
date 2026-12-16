@@ -28,10 +28,7 @@ function parseMongoUri(value: string): string {
   } catch {
     throw new Error("MONGO_URI must be a valid MongoDB connection URI.");
   }
-  if (
-    (parsed.protocol !== "mongodb:" && parsed.protocol !== "mongodb+srv:") ||
-    !parsed.hostname
-  ) {
+  if ((parsed.protocol !== "mongodb:" && parsed.protocol !== "mongodb+srv:") || !parsed.hostname) {
     throw new Error("MONGO_URI must use mongodb:// or mongodb+srv://.");
   }
   return value;
@@ -80,7 +77,9 @@ const authJwtIssuer = process.env.AUTH_JWT_ISSUER?.trim() || undefined;
 const authJwtAudience = process.env.AUTH_JWT_AUDIENCE?.trim() || undefined;
 const authSettingsCount = [authJwtPublicKey, authJwtIssuer, authJwtAudience].filter(Boolean).length;
 if (authSettingsCount !== 0 && authSettingsCount !== 3) {
-  throw new Error("AUTH_JWT_PUBLIC_KEY, AUTH_JWT_ISSUER, and AUTH_JWT_AUDIENCE must be configured together.");
+  throw new Error(
+    "AUTH_JWT_PUBLIC_KEY, AUTH_JWT_ISSUER, and AUTH_JWT_AUDIENCE must be configured together.",
+  );
 }
 
 export const config = Object.freeze({

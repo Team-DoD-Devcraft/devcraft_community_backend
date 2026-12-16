@@ -1,0 +1,4 @@
+BACKEND_AUDIT_REPORT.md
+coverage/
+dist/
+node_modules/
