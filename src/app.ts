@@ -8,17 +8,20 @@ import { config } from "./config/env.js";
 
 const app = express();
 
-// Security HTTP headers
 app.use(helmet());
 
-// CORS configuration
 app.use(
   cors({
     origin: config.frontendOrigins,
   })
 );
 
-// Limit excessive API requests
+app.use(express.json({ limit: "150kb" }));
+
+// Health check route - excluded from rate limiting
+app.use("/api/health", healthRoutes);
+
+// API rate limiter
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 100,
@@ -30,16 +33,12 @@ const apiLimiter = rateLimit({
   },
 });
 
-app.use(apiLimiter);
+// Apply rate limiting to other API routes
+app.use("/api", apiLimiter);
 
-// Parse JSON request bodies
-app.use(express.json({ limit: "150kb" }));
-
-// Health check route
-app.use("/api/health", healthRoutes);
+// Blog routes
 app.use("/api/blogs", blogRoutes);
 
-// Basic test route
 app.get("/", (_req, res) => {
   res.status(200).json({
     success: true,
