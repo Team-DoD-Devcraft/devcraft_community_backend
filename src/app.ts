@@ -13,7 +13,7 @@ app.use(helmet());
 app.use(
   cors({
     origin: config.frontendOrigins,
-  })
+  }),
 );
 
 app.use(express.json({ limit: "150kb" }));
