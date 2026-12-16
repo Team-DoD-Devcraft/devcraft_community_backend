@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import healthRoutes from "./routes/health.routes.js";
+import blogRoutes from "./routes/blog.routes.js";
 import { config } from "./config/env.js";
 
 const app = express();
@@ -32,10 +33,11 @@ const apiLimiter = rateLimit({
 app.use(apiLimiter);
 
 // Parse JSON request bodies
-app.use(express.json({ limit: "10kb" }));
+app.use(express.json({ limit: "150kb" }));
 
 // Health check route
 app.use("/api/health", healthRoutes);
+app.use("/api/blogs", blogRoutes);
 
 // Basic test route
 app.get("/", (_req, res) => {
