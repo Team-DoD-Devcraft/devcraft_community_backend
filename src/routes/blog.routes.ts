@@ -2,6 +2,7 @@ import { Router } from "express";
 import { isValidObjectId, type QueryFilter } from "mongoose";
 import { authenticate } from "../middleware/authenticate.js";
 import { Blog, type BlogDocument } from "../models/blog.model.js";
+import { BlogInteraction } from "../models/blogInteraction.model.js";
 
 const router = Router();
 const MAX_PAGE_SIZE = 50;
@@ -34,6 +35,19 @@ function parseBlogInput(
               ? 180
               : 2_048;
     if (cleaned.length > max) return { error: `${field} cannot exceed ${max} characters.` };
+    if (field === "coverImage") {
+      const isSafeRelativePath = cleaned.startsWith("/") && !cleaned.startsWith("//");
+      let isHttpUrl = false;
+      try {
+        const url = new URL(cleaned);
+        isHttpUrl = url.protocol === "http:" || url.protocol === "https:";
+      } catch {
+        // Relative paths are checked separately.
+      }
+      if (!isSafeRelativePath && !isHttpUrl) {
+        return { error: "coverImage must be an HTTP(S) URL or a same-origin path." };
+      }
+    }
     result[field] = field === "slug" ? cleaned.toLowerCase() : cleaned;
   }
   if (!partial && (!result.title || !result.excerpt || !result.content)) {
@@ -94,7 +108,19 @@ function parsePositiveInteger(value: unknown, fallback: number, max: number): nu
   return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= max ? parsed : null;
 }
 
-// GET /api/blogs?page=1&limit=10&tag=typescript&q=search
+function parseOptionalString(value: unknown, maxLength: number): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") return null;
+  const cleaned = value.trim();
+  return cleaned && cleaned.length <= maxLength ? cleaned : null;
+}
+
+function parseStatus(value: unknown): "draft" | "published" | null | undefined {
+  if (value === undefined || value === "all") return undefined;
+  return value === "draft" || value === "published" ? value : null;
+}
+
+// GET /api/blogs?page=1&limit=10&tag=typescript&q=search&sort=newest|oldest
 router.get("/", async (req, res, next) => {
   try {
     const page = parsePositiveInteger(req.query.page, 1, Number.MAX_SAFE_INTEGER);
@@ -108,6 +134,11 @@ router.get("/", async (req, res, next) => {
     }
 
     const filter: QueryFilter<BlogDocument> = { status: "published" };
+    const sort = parseOptionalString(req.query.sort, 20) ?? "newest";
+    if (sort === null || !["newest", "oldest"].includes(sort)) {
+      res.status(400).json({ success: false, message: "sort must be newest or oldest." });
+      return;
+    }
     if (typeof req.query.tag === "string") {
       const tag = req.query.tag.trim();
       if (!tag || tag.length > 40) {
@@ -146,7 +177,7 @@ router.get("/", async (req, res, next) => {
         .select(
           "title slug excerpt coverImage tags authorId authorName publishedAt createdAt updatedAt",
         )
-        .sort({ publishedAt: -1, _id: -1 })
+        .sort(sort === "oldest" ? { publishedAt: 1, _id: 1 } : { publishedAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .lean(),
@@ -162,13 +193,127 @@ router.get("/", async (req, res, next) => {
   }
 });
 
-// GET /api/blogs/mine — includes the authenticated author's drafts.
+// GET /api/blogs/mine — paginated, filterable articles belonging to the authenticated author.
 router.get("/mine", authenticate, async (req, res, next) => {
   try {
-    const blogs = await Blog.find({ authorId: req.authUser!.id })
-      .sort({ updatedAt: -1, _id: -1 })
-      .lean();
-    res.status(200).json({ success: true, data: blogs });
+    const page = parsePositiveInteger(req.query.page, 1, Number.MAX_SAFE_INTEGER);
+    const limit = parsePositiveInteger(req.query.limit, 10, MAX_PAGE_SIZE);
+    const status = parseStatus(req.query.status);
+    const query = parseOptionalString(req.query.q, 100);
+    if (page === null || limit === null || status === null || query === null) {
+      res
+        .status(400)
+        .json({ success: false, message: "Invalid page, limit, status, or search query." });
+      return;
+    }
+    const skip = (page - 1) * limit;
+    if (!Number.isSafeInteger(skip)) {
+      res.status(400).json({ success: false, message: "page is too large." });
+      return;
+    }
+    const filter: QueryFilter<BlogDocument> = { authorId: req.authUser!.id };
+    if (status) filter.status = status;
+    if (query) {
+      const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter.$or = [
+        { title: { $regex: escaped, $options: "i" } },
+        { excerpt: { $regex: escaped, $options: "i" } },
+        { tags: { $regex: escaped, $options: "i" } },
+      ];
+    }
+    const [blogs, total] = await Promise.all([
+      Blog.find(filter).sort({ updatedAt: -1, _id: -1 }).skip(skip).limit(limit).lean(),
+      Blog.countDocuments(filter),
+    ]);
+    res.status(200).json({
+      success: true,
+      data: blogs,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/blogs/mine/:id — includes the authenticated author's draft.
+router.get("/mine/:id", authenticate, async (req, res, next) => {
+  if (!isValidObjectId(req.params.id)) {
+    res.status(400).json({ success: false, message: "A valid blog ID is required." });
+    return;
+  }
+  try {
+    const blog = await Blog.findOne({ _id: req.params.id, authorId: req.authUser!.id }).lean();
+    if (!blog) {
+      res.status(404).json({ success: false, message: "Blog not found." });
+      return;
+    }
+    res.status(200).json({ success: true, data: blog });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/blogs/bookmarks/mine — paginated saved published blogs.
+router.get("/bookmarks/mine", authenticate, async (req, res, next) => {
+  try {
+    const page = parsePositiveInteger(req.query.page, 1, Number.MAX_SAFE_INTEGER);
+    const limit = parsePositiveInteger(req.query.limit, 10, MAX_PAGE_SIZE);
+    if (page === null || limit === null || !Number.isSafeInteger((page - 1) * limit)) {
+      res.status(400).json({ success: false, message: "Invalid page or limit." });
+      return;
+    }
+    const filter = { userId: req.authUser!.id, kind: "bookmark" as const };
+    const [bookmarks, total] = await Promise.all([
+      BlogInteraction.find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      BlogInteraction.countDocuments(filter),
+    ]);
+    const ids = bookmarks.map((bookmark) => bookmark.blogId);
+    const found = ids.length
+      ? await Blog.find({ _id: { $in: ids }, status: "published" }).lean()
+      : [];
+    const byId = new Map(found.map((blog) => [String(blog._id), blog]));
+    res.status(200).json({
+      success: true,
+      data: ids.map((id) => byId.get(id)).filter(Boolean),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/blogs/:slug/related — related published articles share a tag.
+router.get("/:slug/related", async (req, res, next) => {
+  try {
+    const slug = req.params.slug?.trim().toLowerCase();
+    const limit = parsePositiveInteger(req.query.limit, 3, 10);
+    if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || limit === null) {
+      res.status(400).json({ success: false, message: "A valid slug and limit are required." });
+      return;
+    }
+    const source = await Blog.findOne({ slug, status: "published" }).select("_id tags").lean();
+    if (!source) {
+      res.status(404).json({ success: false, message: "Blog not found." });
+      return;
+    }
+    const related = source.tags.length
+      ? await Blog.find({
+          status: "published",
+          _id: { $ne: source._id },
+          tags: { $in: source.tags },
+        })
+          .select(
+            "title slug excerpt coverImage tags authorId authorName publishedAt createdAt updatedAt",
+          )
+          .sort({ publishedAt: -1, _id: -1 })
+          .limit(limit)
+          .lean()
+      : [];
+    res.status(200).json({ success: true, data: related });
   } catch (error) {
     next(error);
   }
@@ -192,6 +337,91 @@ router.get("/:slug", async (req, res, next) => {
     next(error);
   }
 });
+
+// GET /api/blogs/:id/interaction — current user's like/bookmark state and public like count.
+router.get("/:id/interaction", authenticate, async (req, res, next) => {
+  if (!isValidObjectId(req.params.id)) {
+    res.status(400).json({ success: false, message: "A valid blog ID is required." });
+    return;
+  }
+  try {
+    const blogId = req.params.id as string;
+    const blog = await Blog.findOne({ _id: blogId, status: "published" }).select("_id").lean();
+    if (!blog) {
+      res.status(404).json({ success: false, message: "Blog not found." });
+      return;
+    }
+    const userId = req.authUser!.id;
+    const [liked, bookmarked, likeCount] = await Promise.all([
+      BlogInteraction.exists({ blogId, userId, kind: "like" }),
+      BlogInteraction.exists({ blogId, userId, kind: "bookmark" }),
+      BlogInteraction.countDocuments({ blogId, kind: "like" }),
+    ]);
+    res.status(200).json({
+      success: true,
+      data: { liked: Boolean(liked), bookmarked: Boolean(bookmarked), likeCount },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+async function changeInteraction(
+  req: import("express").Request,
+  res: import("express").Response,
+  next: import("express").NextFunction,
+  kind: "like" | "bookmark",
+  enabled: boolean,
+): Promise<void> {
+  if (!isValidObjectId(req.params.id)) {
+    res.status(400).json({ success: false, message: "A valid blog ID is required." });
+    return;
+  }
+  try {
+    const blogId = req.params.id as string;
+    const blog = await Blog.findOne({ _id: blogId, status: "published" }).select("_id").lean();
+    if (!blog) {
+      res.status(404).json({ success: false, message: "Blog not found." });
+      return;
+    }
+    const userId = req.authUser!.id;
+    if (enabled) {
+      try {
+        await BlogInteraction.create({ blogId, userId, kind });
+      } catch (error) {
+        if (!(error && typeof error === "object" && "code" in error && error.code === 11000))
+          throw error;
+      }
+    } else {
+      await BlogInteraction.deleteOne({ blogId, userId, kind });
+    }
+    const [likeCount, current] = await Promise.all([
+      kind === "like"
+        ? BlogInteraction.countDocuments({ blogId, kind: "like" })
+        : Promise.resolve(undefined),
+      BlogInteraction.exists({ blogId, userId, kind }),
+    ]);
+    res.status(200).json({
+      success: true,
+      data: { kind, active: Boolean(current), ...(likeCount === undefined ? {} : { likeCount }) },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+router.put("/:id/like", authenticate, (req, res, next) =>
+  changeInteraction(req, res, next, "like", true),
+);
+router.delete("/:id/like", authenticate, (req, res, next) =>
+  changeInteraction(req, res, next, "like", false),
+);
+router.put("/:id/bookmark", authenticate, (req, res, next) =>
+  changeInteraction(req, res, next, "bookmark", true),
+);
+router.delete("/:id/bookmark", authenticate, (req, res, next) =>
+  changeInteraction(req, res, next, "bookmark", false),
+);
 
 // POST /api/blogs — identity and author fields come only from the verified token.
 router.post("/", authenticate, async (req, res, next) => {
@@ -250,6 +480,9 @@ router.patch("/:id", authenticate, async (req, res, next) => {
     if (parsed.data.status === "published" && !blog.publishedAt) blog.publishedAt = new Date();
     if (parsed.data.status === "draft") blog.set("publishedAt", undefined);
     await blog.save();
+    if (parsed.data.status === "draft") {
+      await BlogInteraction.deleteMany({ blogId: String(blog._id) });
+    }
     res.status(200).json({ success: true, data: blog });
   } catch (error) {
     handleWriteError(error, next, res);
@@ -273,6 +506,7 @@ router.delete("/:id", authenticate, async (req, res, next) => {
       return;
     }
     await blog.deleteOne();
+    await BlogInteraction.deleteMany({ blogId: String(blog._id) });
     res.status(200).json({ success: true, message: "Blog deleted." });
   } catch (error) {
     next(error);

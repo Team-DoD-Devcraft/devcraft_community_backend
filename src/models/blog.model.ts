@@ -44,5 +44,6 @@ const blogSchema = new Schema<BlogDocument>(
 
 blogSchema.index({ status: 1, publishedAt: -1 });
 blogSchema.index({ tags: 1, status: 1 });
+blogSchema.index({ authorId: 1, status: 1, updatedAt: -1 });
 
 export const Blog = model<BlogDocument>("Blog", blogSchema);
