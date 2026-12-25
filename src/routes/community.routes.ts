@@ -6,7 +6,10 @@ import {
   CommunityMessage,
   type CommunityMessageDocument,
 } from "../models/communityMessage.model.js";
-import { evictCommunityMemberSockets, withCommunityMembershipLock } from "../realtime/communitySocket.js";
+import {
+  evictCommunityMemberSockets,
+  withCommunityMembershipLock,
+} from "../realtime/communitySocket.js";
 
 const router = Router();
 const MAX_PAGE_SIZE = 50;
@@ -184,12 +187,10 @@ router.post("/", authenticate, async (req, res, next) => {
         ? COMMUNITY_TOPICS.find((candidate) => candidate === body.topic)
         : undefined;
     if (!name || !description || !topic) {
-      res
-        .status(400)
-        .json({
-          success: false,
-          message: "name, description, and a supported topic are required.",
-        });
+      res.status(400).json({
+        success: false,
+        message: "name, description, and a supported topic are required.",
+      });
       return;
     }
     const slug = slugify(name);
@@ -208,12 +209,10 @@ router.post("/", authenticate, async (req, res, next) => {
       ownerName: req.authUser!.name?.trim() || "Community member",
       memberIds: [req.authUser!.id],
     });
-    res
-      .status(201)
-      .json({
-        success: true,
-        data: toCommunity(community as CommunityDocument & { _id: unknown }),
-      });
+    res.status(201).json({
+      success: true,
+      data: toCommunity(community as CommunityDocument & { _id: unknown }),
+    });
   } catch (error) {
     handleWriteError(error, next, res);
   }
@@ -227,12 +226,10 @@ router.get("/:slug", async (req, res, next) => {
       res.status(404).json({ success: false, message: "Community not found." });
       return;
     }
-    res
-      .status(200)
-      .json({
-        success: true,
-        data: toCommunity(community as CommunityDocument & { _id: unknown }),
-      });
+    res.status(200).json({
+      success: true,
+      data: toCommunity(community as CommunityDocument & { _id: unknown }),
+    });
   } catch (error) {
     next(error);
   }
@@ -255,12 +252,10 @@ router.put("/:id/membership", authenticate, async (req, res, next) => {
       res.status(404).json({ success: false, message: "Community not found." });
       return;
     }
-    res
-      .status(200)
-      .json({
-        success: true,
-        data: toCommunity(community as CommunityDocument & { _id: unknown }),
-      });
+    res.status(200).json({
+      success: true,
+      data: toCommunity(community as CommunityDocument & { _id: unknown }),
+    });
   } catch (error) {
     next(error);
   }
@@ -284,13 +279,11 @@ router.delete("/:id/membership", authenticate, async (req, res, next) => {
         return;
       }
       await evictCommunityMemberSockets(communityId, req.authUser!.id);
-      res
-        .status(200)
-        .json({
-          success: true,
-          data: toCommunity(community as CommunityDocument & { _id: unknown }),
-        });
+      res.status(200).json({
+        success: true,
+        data: toCommunity(community as CommunityDocument & { _id: unknown }),
       });
+    });
   } catch (error) {
     next(error);
   }
@@ -317,12 +310,10 @@ router.get("/:id/messages", authenticate, async (req, res, next) => {
     const limit = parsePositiveInteger(req.query.limit, MAX_PAGE_SIZE, MAX_PAGE_SIZE);
     const cursor = req.query.before === undefined ? null : decodeMessageCursor(req.query.before);
     if (limit === null) {
-      res
-        .status(400)
-        .json({
-          success: false,
-          message: "limit must be a positive integer no greater than 50.",
-        });
+      res.status(400).json({
+        success: false,
+        message: "limit must be a positive integer no greater than 50.",
+      });
       return;
     }
     if (req.query.before !== undefined && !cursor) {
@@ -344,13 +335,11 @@ router.get("/:id/messages", authenticate, async (req, res, next) => {
     const newestFirst = fetched.slice(0, limit);
     const oldestMessage = newestFirst.at(-1);
     const nextCursor = hasMore && oldestMessage ? encodeMessageCursor(oldestMessage) : null;
-    res
-      .status(200)
-      .json({
-        success: true,
-        data: newestFirst.reverse(),
-        pagination: { limit, hasMore, nextCursor },
-      });
+    res.status(200).json({
+      success: true,
+      data: newestFirst.reverse(),
+      pagination: { limit, hasMore, nextCursor },
+    });
   } catch (error) {
     next(error);
   }

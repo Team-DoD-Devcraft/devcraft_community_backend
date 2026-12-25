@@ -260,7 +260,9 @@ describe("Community API", () => {
     messageModel.find.mockReturnValue(query([olderSameTime, olderTime]));
 
     const response = await request(app)
-      .get(`/api/communities/${community._id}/messages?limit=2&before=${messageCursor(cursorMessage)}`)
+      .get(
+        `/api/communities/${community._id}/messages?limit=2&before=${messageCursor(cursorMessage)}`,
+      )
       .set("Authorization", `Bearer ${token()}`);
 
     expect(response.status).toBe(200);

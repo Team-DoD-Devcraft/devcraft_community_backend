@@ -15,10 +15,19 @@ interface CommunitySocketData {
 }
 
 interface Ack {
-  (result: { ok: true; data: { message?: unknown } } | { ok: false; error: { code: string; message: string } }): void;
+  (
+    result:
+      | { ok: true; data: { message?: unknown } }
+      | { ok: false; error: { code: string; message: string } },
+  ): void;
 }
 
-type CommunitySocket = Socket<Record<string, (...args: never[]) => void>, Record<string, (...args: never[]) => void>, Record<string, never>, CommunitySocketData>;
+type CommunitySocket = Socket<
+  Record<string, (...args: never[]) => void>,
+  Record<string, (...args: never[]) => void>,
+  Record<string, never>,
+  CommunitySocketData
+>;
 
 const roomFor = (communityId: string) => `community:${communityId}`;
 const userRoomFor = (userId: string) => `community-user:${userId}`;
@@ -34,7 +43,9 @@ export async function withCommunityMembershipLock<T>(
   const key = `${communityId}:${userId}`;
   const previous = membershipLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
-  const current = new Promise<void>((resolve) => { release = resolve; });
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const queued = previous.catch(() => undefined).then(() => current);
   membershipLocks.set(key, queued);
   await previous.catch(() => undefined);
@@ -46,7 +57,10 @@ export async function withCommunityMembershipLock<T>(
   }
 }
 
-export async function evictCommunityMemberSockets(communityId: string, userId: string): Promise<void> {
+export async function evictCommunityMemberSockets(
+  communityId: string,
+  userId: string,
+): Promise<void> {
   if (!activeIo) return;
   await activeIo.in(userRoomFor(userId)).socketsLeave(roomFor(communityId));
 }
@@ -72,7 +86,10 @@ function parseCommunityId(payload: unknown): string | null {
   return typeof id === "string" && isValidObjectId(id) ? new Types.ObjectId(id).toString() : null;
 }
 
-async function authorizeMembership(communityId: string, userId: string): Promise<"ok" | "missing" | "forbidden"> {
+async function authorizeMembership(
+  communityId: string,
+  userId: string,
+): Promise<"ok" | "missing" | "forbidden"> {
   if (!(await Community.exists({ _id: communityId }))) return "missing";
   return (await Community.exists({ _id: communityId, memberIds: userId })) ? "ok" : "forbidden";
 }
@@ -114,14 +131,16 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
     void socket.join(userRoomFor(user.id));
 
     socket.on("community:join", async (payload: unknown, ack: Ack) => {
-      if (limited(`join:${user.id}`, 30, 10_000)) return fail(ack, "RATE_LIMITED", "Too many room requests.");
+      if (limited(`join:${user.id}`, 30, 10_000))
+        return fail(ack, "RATE_LIMITED", "Too many room requests.");
       const communityId = parseCommunityId(payload);
       if (!communityId) return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
       try {
         await withCommunityMembershipLock(communityId, user.id, async () => {
           const access = await authorizeMembership(communityId, user.id);
           if (access === "missing") return fail(ack, "NOT_FOUND", "Community not found.");
-          if (access === "forbidden") return fail(ack, "FORBIDDEN", "You are not a member of this community.");
+          if (access === "forbidden")
+            return fail(ack, "FORBIDDEN", "You are not a member of this community.");
           await socket.join(roomFor(communityId));
           ack({ ok: true, data: {} });
         });
@@ -138,51 +157,68 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
     });
 
     socket.on("community:message:send", async (payload: unknown, ack: Ack) => {
-      if (limited(`send:${user.id}`, 10, 10_000)) return fail(ack, "RATE_LIMITED", "Please wait before sending another message.");
+      if (limited(`send:${user.id}`, 10, 10_000))
+        return fail(ack, "RATE_LIMITED", "Please wait before sending another message.");
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         return fail(ack, "INVALID_ARGUMENT", "A message payload is required.");
       }
       const input = payload as { communityId?: unknown; clientMessageId?: unknown; body?: unknown };
-      const communityId = typeof input.communityId === "string" && isValidObjectId(input.communityId)
-        ? new Types.ObjectId(input.communityId).toString()
-        : null;
+      const communityId =
+        typeof input.communityId === "string" && isValidObjectId(input.communityId)
+          ? new Types.ObjectId(input.communityId).toString()
+          : null;
       if (!communityId) return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
-      if (typeof input.clientMessageId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.clientMessageId)) {
+      if (
+        typeof input.clientMessageId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(input.clientMessageId)
+      ) {
         return fail(ack, "INVALID_ARGUMENT", "clientMessageId must be 1 to 128 safe characters.");
       }
       const clientMessageId = input.clientMessageId;
-      if (typeof input.body !== "string") return fail(ack, "INVALID_ARGUMENT", "body must be a string.");
+      if (typeof input.body !== "string")
+        return fail(ack, "INVALID_ARGUMENT", "body must be a string.");
       const body = input.body.trim();
-      if (!body || body.length > 500) return fail(ack, "INVALID_ARGUMENT", "body must contain 1 to 500 characters.");
+      if (!body || body.length > 500)
+        return fail(ack, "INVALID_ARGUMENT", "body must contain 1 to 500 characters.");
 
       try {
         await withCommunityMembershipLock(communityId, user.id, async () => {
-        const access = await authorizeMembership(communityId, user.id);
-        if (access === "missing") return fail(ack, "NOT_FOUND", "Community not found.");
-        if (access === "forbidden") return fail(ack, "FORBIDDEN", "You are not a member of this community.");
-        const existing = await CommunityMessage.findOne({ communityId, authorId: user.id, clientMessageId }).lean();
-        if (existing) {
-          ack({ ok: true, data: { message: existing } });
-          return;
-        }
-        let message;
-        try {
-          message = await CommunityMessage.create({
-            communityId: new Types.ObjectId(communityId),
+          const access = await authorizeMembership(communityId, user.id);
+          if (access === "missing") return fail(ack, "NOT_FOUND", "Community not found.");
+          if (access === "forbidden")
+            return fail(ack, "FORBIDDEN", "You are not a member of this community.");
+          const existing = await CommunityMessage.findOne({
+            communityId,
             authorId: user.id,
-            authorName: user.name?.trim() || "Community member",
             clientMessageId,
-            body,
-          });
-        } catch (error) {
-          if (!(error && typeof error === "object" && "code" in error && error.code === 11000)) throw error;
-          const duplicate = await CommunityMessage.findOne({ communityId, authorId: user.id, clientMessageId }).lean();
-          if (!duplicate) throw error;
-          ack({ ok: true, data: { message: duplicate } });
-          return;
-        }
-        io.to(roomFor(communityId)).emit("community:message:new", message);
-        ack({ ok: true, data: { message } });
+          }).lean();
+          if (existing) {
+            ack({ ok: true, data: { message: existing } });
+            return;
+          }
+          let message;
+          try {
+            message = await CommunityMessage.create({
+              communityId: new Types.ObjectId(communityId),
+              authorId: user.id,
+              authorName: user.name?.trim() || "Community member",
+              clientMessageId,
+              body,
+            });
+          } catch (error) {
+            if (!(error && typeof error === "object" && "code" in error && error.code === 11000))
+              throw error;
+            const duplicate = await CommunityMessage.findOne({
+              communityId,
+              authorId: user.id,
+              clientMessageId,
+            }).lean();
+            if (!duplicate) throw error;
+            ack({ ok: true, data: { message: duplicate } });
+            return;
+          }
+          io.to(roomFor(communityId)).emit("community:message:new", message);
+          ack({ ok: true, data: { message } });
         });
       } catch {
         fail(ack, "INTERNAL", "The message could not be sent.");

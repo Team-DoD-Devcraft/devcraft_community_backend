@@ -27,12 +27,22 @@ process.env.AUTH_JWT_AUDIENCE = audience;
 const { createCommunitySocketServer } = await import("../src/realtime/communitySocket.js");
 const { default: app } = await import("../src/app.js");
 
-function token(sub = `member-${crypto.randomUUID()}`, overrides: Record<string, unknown> = {}, key = privateKey): string {
+function token(
+  sub = `member-${crypto.randomUUID()}`,
+  overrides: Record<string, unknown> = {},
+  key = privateKey,
+): string {
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({
-    sub, iss: issuer, aud: audience, exp: Math.floor(Date.now() / 1000) + 300,
-    name: "Verified Member", ...overrides,
-  })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub,
+      iss: issuer,
+      aud: audience,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      name: "Verified Member",
+      ...overrides,
+    }),
+  ).toString("base64url");
   const content = `${header}.${payload}`;
   return `${content}.${sign("RSA-SHA256", Buffer.from(content), key).toString("base64url")}`;
 }
@@ -55,9 +65,12 @@ function waitForMessage(socket: WebSocket, predicate: (value: string) => boolean
   });
 }
 
-async function connectSocket(port: number, accessToken?: string): Promise<{ socket: WebSocket; connected: boolean }> {
+async function connectSocket(
+  port: number,
+  accessToken?: string,
+): Promise<{ socket: WebSocket; connected: boolean }> {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/socket.io/?EIO=4&transport=websocket`);
-  const engineOpen = waitForMessage(socket, value => value.startsWith("0"));
+  const engineOpen = waitForMessage(socket, (value) => value.startsWith("0"));
   await new Promise<void>((resolve, reject) => {
     socket.once("open", resolve);
     socket.once("error", reject);
@@ -65,17 +78,26 @@ async function connectSocket(port: number, accessToken?: string): Promise<{ sock
   await engineOpen;
   socket.send(`40${JSON.stringify(accessToken ? { token: accessToken } : {})}`);
   try {
-    const result = await waitForMessage(socket, value => value.startsWith("40") || value.startsWith("44"));
+    const result = await waitForMessage(
+      socket,
+      (value) => value.startsWith("40") || value.startsWith("44"),
+    );
     return { socket, connected: result.startsWith("40") };
   } catch {
     return { socket, connected: false };
   }
 }
 
-function emitWithAck(socket: WebSocket, event: string, payload: unknown, id: number): Promise<Record<string, unknown>> {
+function emitWithAck(
+  socket: WebSocket,
+  event: string,
+  payload: unknown,
+  id: number,
+): Promise<Record<string, unknown>> {
   socket.send(`42${id}${JSON.stringify([event, payload])}`);
-  return waitForMessage(socket, value => value.startsWith(`43${id}`))
-    .then(value => (JSON.parse(value.slice(`43${id}`.length)) as Record<string, unknown>[])[0]!);
+  return waitForMessage(socket, (value) => value.startsWith(`43${id}`)).then(
+    (value) => (JSON.parse(value.slice(`43${id}`.length)) as Record<string, unknown>[])[0]!,
+  );
 }
 
 describe("Community Socket.IO", () => {
@@ -91,29 +113,48 @@ describe("Community Socket.IO", () => {
     messageModel.findOne.mockReset();
     messageModel.create.mockReset();
     revokedUsers.clear();
-    communityModel.exists.mockImplementation(async (query: Record<string, unknown>) =>
-      !("memberIds" in query) || (typeof query.memberIds === "string" && query.memberIds.startsWith("member-member") && !revokedUsers.has(query.memberIds)));
-    communityModel.findByIdAndUpdate.mockImplementation((_id: string, update: Record<string, unknown>) => ({
-      lean: async () => {
-        const pull = update.$pull as { memberIds?: string } | undefined;
-        if (pull?.memberIds) revokedUsers.add(pull.memberIds);
-        return { _id: communityId, slug: "chat", name: "Chat", description: "chat", topic: "Web Development", ownerName: "Owner", memberIds: [], createdAt: new Date(), updatedAt: new Date() };
-      },
-    }));
+    communityModel.exists.mockImplementation(
+      async (query: Record<string, unknown>) =>
+        !("memberIds" in query) ||
+        (typeof query.memberIds === "string" &&
+          query.memberIds.startsWith("member-member") &&
+          !revokedUsers.has(query.memberIds)),
+    );
+    communityModel.findByIdAndUpdate.mockImplementation(
+      (_id: string, update: Record<string, unknown>) => ({
+        lean: async () => {
+          const pull = update.$pull as { memberIds?: string } | undefined;
+          if (pull?.memberIds) revokedUsers.add(pull.memberIds);
+          return {
+            _id: communityId,
+            slug: "chat",
+            name: "Chat",
+            description: "chat",
+            topic: "Web Development",
+            ownerName: "Owner",
+            memberIds: [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+        },
+      }),
+    );
     messageModel.findOne.mockReturnValue({ lean: vi.fn().mockResolvedValue(null) });
     messageModel.create.mockImplementation(async (document: Record<string, unknown>) => ({
-      _id: "665000000000000000000099", ...document, createdAt: new Date("2025-01-01T00:00:00Z"),
+      _id: "665000000000000000000099",
+      ...document,
+      createdAt: new Date("2025-01-01T00:00:00Z"),
     }));
     server = createServer();
     io = createCommunitySocketServer(server);
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     port = (server.address() as { port: number }).port;
   });
 
   afterEach(async () => {
     for (const socket of sockets) socket.close();
     sockets.clear();
-    await new Promise<void>(resolve => io.close(() => resolve()));
+    await new Promise<void>((resolve) => io.close(() => resolve()));
   });
 
   async function open(accessToken?: string) {
@@ -161,12 +202,27 @@ describe("Community Socket.IO", () => {
 
   it("validates message content and membership", async () => {
     const member = await open(token("member-member"));
-    const empty = await emitWithAck(member.socket, "community:message:send", { communityId, clientMessageId: "m1", body: "  " }, 5);
-    const long = await emitWithAck(member.socket, "community:message:send", { communityId, clientMessageId: "m2", body: "x".repeat(501) }, 6);
+    const empty = await emitWithAck(
+      member.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "m1", body: "  " },
+      5,
+    );
+    const long = await emitWithAck(
+      member.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "m2", body: "x".repeat(501) },
+      6,
+    );
     expect(empty).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
     expect(long).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
     const outsider = await open(token("outsider"));
-    const denied = await emitWithAck(outsider.socket, "community:message:send", { communityId, clientMessageId: "m3", body: "hello" }, 7);
+    const denied = await emitWithAck(
+      outsider.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "m3", body: "hello" },
+      7,
+    );
     expect(denied).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
     expect(messageModel.create).not.toHaveBeenCalled();
   });
@@ -179,24 +235,45 @@ describe("Community Socket.IO", () => {
       sequence.push("persisted");
       return { _id: "665000000000000000000099", ...document };
     });
-    const broadcast = waitForMessage(member.socket, value => value.startsWith("42[\"community:message:new\""));
-    const ack = await emitWithAck(member.socket, "community:message:send", {
-      communityId, clientMessageId: "message-1", body: " hello ", authorId: "forged", authorName: "Forged",
-    }, 8);
+    const broadcast = waitForMessage(member.socket, (value) =>
+      value.startsWith('42["community:message:new"'),
+    );
+    const ack = await emitWithAck(
+      member.socket,
+      "community:message:send",
+      {
+        communityId,
+        clientMessageId: "message-1",
+        body: " hello ",
+        authorId: "forged",
+        authorName: "Forged",
+      },
+      8,
+    );
     const event = await broadcast;
     sequence.push("broadcast");
     expect(sequence).toEqual(["persisted", "broadcast"]);
     expect(ack).toMatchObject({ ok: true });
-    expect(messageModel.create).toHaveBeenCalledWith(expect.objectContaining({
-      authorId: "member-member", authorName: "Verified Member", body: "hello", clientMessageId: "message-1",
-    }));
+    expect(messageModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authorId: "member-member",
+        authorName: "Verified Member",
+        body: "hello",
+        clientMessageId: "message-1",
+      }),
+    );
     expect(event).toContain("community:message:new");
   });
 
   it("does not broadcast if persistence fails", async () => {
     const member = await open(token("member-member"));
     messageModel.create.mockRejectedValueOnce(new Error("database details"));
-    const ack = await emitWithAck(member.socket, "community:message:send", { communityId, clientMessageId: "message-fail", body: "hello" }, 9);
+    const ack = await emitWithAck(
+      member.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "message-fail", body: "hello" },
+      9,
+    );
     expect(ack).toMatchObject({ ok: false, error: { code: "INTERNAL" } });
     expect(messageModel.create).toHaveBeenCalledOnce();
   });
@@ -205,7 +282,12 @@ describe("Community Socket.IO", () => {
     const member = await open(token("member-member"));
     const saved = { _id: "665000000000000000000099", body: "hello", authorId: "member-member" };
     messageModel.findOne.mockReturnValue({ lean: vi.fn().mockResolvedValue(saved) });
-    const ack = await emitWithAck(member.socket, "community:message:send", { communityId, clientMessageId: "same-id", body: "hello" }, 10);
+    const ack = await emitWithAck(
+      member.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "same-id", body: "hello" },
+      10,
+    );
     expect(ack).toMatchObject({ ok: true, data: { message: saved } });
     expect(messageModel.create).not.toHaveBeenCalled();
   });
@@ -214,9 +296,16 @@ describe("Community Socket.IO", () => {
     const member = await open(token("member-member"));
     let last: Record<string, unknown> = {};
     for (let index = 0; index < 11; index += 1) {
-      last = await emitWithAck(member.socket, "community:message:send", {
-        communityId, clientMessageId: `rate-${index}`, body: "hello",
-      }, 20 + index);
+      last = await emitWithAck(
+        member.socket,
+        "community:message:send",
+        {
+          communityId,
+          clientMessageId: `rate-${index}`,
+          body: "hello",
+        },
+        20 + index,
+      );
     }
     expect(last).toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
   });
@@ -229,21 +318,34 @@ describe("Community Socket.IO", () => {
     await emitWithAck(second.socket, "community:join", { communityId }, 81);
     const otherCommunityId = "665000000000000000000002";
     await emitWithAck(first.socket, "community:join", { communityId: otherCommunityId }, 82);
-    const response = await request(app).delete(`/api/communities/${communityId}/membership`).set("Authorization", `Bearer ${token(userId)}`);
+    const response = await request(app)
+      .delete(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token(userId)}`);
     expect(response.status).toBe(200);
     expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(0);
     expect(await io.in(`community:${otherCommunityId}`).allSockets()).toHaveLength(1);
     const rejoin = await emitWithAck(first.socket, "community:join", { communityId }, 83);
     expect(rejoin).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
-    const send = await emitWithAck(first.socket, "community:message:send", { communityId, clientMessageId: "after-leave", body: "no" }, 84);
+    const send = await emitWithAck(
+      first.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "after-leave", body: "no" },
+      84,
+    );
     expect(send).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
   });
 
   it("does not evict sockets when REST membership removal fails", async () => {
     const member = await open(token("member-member"));
     await emitWithAck(member.socket, "community:join", { communityId }, 85);
-    communityModel.findByIdAndUpdate.mockReturnValue({ lean: async () => { throw new Error("db failure"); } });
-    const response = await request(app).delete(`/api/communities/${communityId}/membership`).set("Authorization", `Bearer ${token("member-member")}`);
+    communityModel.findByIdAndUpdate.mockReturnValue({
+      lean: async () => {
+        throw new Error("db failure");
+      },
+    });
+    const response = await request(app)
+      .delete(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token("member-member")}`);
     expect(response.status).toBe(500);
     expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(1);
   });
@@ -253,9 +355,13 @@ describe("Community Socket.IO", () => {
     const otherCommunityId = "665000000000000000000002";
     await emitWithAck(member.socket, "community:join", { communityId }, 86);
     await emitWithAck(member.socket, "community:join", { communityId: otherCommunityId }, 87);
-    await request(app).delete(`/api/communities/${communityId}/membership`).set("Authorization", `Bearer ${token("member-member")}`);
-    const received = waitForMessage(member.socket, value => value.includes("other-room-message"));
-    io.to(`community:${otherCommunityId}`).emit("community:message:new", { body: "other-room-message" });
+    await request(app)
+      .delete(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token("member-member")}`);
+    const received = waitForMessage(member.socket, (value) => value.includes("other-room-message"));
+    io.to(`community:${otherCommunityId}`).emit("community:message:new", {
+      body: "other-room-message",
+    });
     expect(await received).toContain("other-room-message");
   });
 
@@ -266,11 +372,13 @@ describe("Community Socket.IO", () => {
     const b = await open(token(userB));
     await emitWithAck(a.socket, "community:join", { communityId }, 90);
     await emitWithAck(b.socket, "community:join", { communityId }, 91);
-    const response = await request(app).delete(`/api/communities/${communityId}/membership`).set("Authorization", `Bearer ${token(userA)}`);
+    const response = await request(app)
+      .delete(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token(userA)}`);
     expect(response.status).toBe(200);
 
-    const bReceives = waitForMessage(b.socket, value => value.includes("after-eviction"));
-    const aReceives = waitForMessage(a.socket, value => value.includes("after-eviction"));
+    const bReceives = waitForMessage(b.socket, (value) => value.includes("after-eviction"));
+    const aReceives = waitForMessage(a.socket, (value) => value.includes("after-eviction"));
     const message = { body: "after-eviction" };
     io.to(`community:${communityId}`).emit("community:message:new", message);
     expect(await bReceives).toContain("after-eviction");
@@ -282,21 +390,45 @@ describe("Community Socket.IO", () => {
     const member = await open(token(userId));
     await emitWithAck(member.socket, "community:join", { communityId }, 92);
     let finishRemoval!: () => void;
-    const removalBlocked = new Promise<void>(resolve => { finishRemoval = resolve; });
+    const removalBlocked = new Promise<void>((resolve) => {
+      finishRemoval = resolve;
+    });
     let removalStarted!: () => void;
-    const started = new Promise<void>(resolve => { removalStarted = resolve; });
-    communityModel.findByIdAndUpdate.mockImplementationOnce((_id: string, update: Record<string, unknown>) => ({
-      lean: async () => {
-        removalStarted();
-        await removalBlocked;
-        const pull = update.$pull as { memberIds?: string } | undefined;
-        if (pull?.memberIds) revokedUsers.add(pull.memberIds);
-        return { _id: communityId, slug: "chat", name: "Chat", description: "chat", topic: "Web Development", ownerName: "Owner", memberIds: [], createdAt: new Date(), updatedAt: new Date() };
-      },
-    }));
-    const leave = request(app).delete(`/api/communities/${communityId}/membership`).set("Authorization", `Bearer ${token(userId)}`).then(response => response);
+    const started = new Promise<void>((resolve) => {
+      removalStarted = resolve;
+    });
+    communityModel.findByIdAndUpdate.mockImplementationOnce(
+      (_id: string, update: Record<string, unknown>) => ({
+        lean: async () => {
+          removalStarted();
+          await removalBlocked;
+          const pull = update.$pull as { memberIds?: string } | undefined;
+          if (pull?.memberIds) revokedUsers.add(pull.memberIds);
+          return {
+            _id: communityId,
+            slug: "chat",
+            name: "Chat",
+            description: "chat",
+            topic: "Web Development",
+            ownerName: "Owner",
+            memberIds: [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+        },
+      }),
+    );
+    const leave = request(app)
+      .delete(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token(userId)}`)
+      .then((response) => response);
     await started;
-    const send = emitWithAck(member.socket, "community:message:send", { communityId, clientMessageId: "racing-message", body: "must not persist" }, 93);
+    const send = emitWithAck(
+      member.socket,
+      "community:message:send",
+      { communityId, clientMessageId: "racing-message", body: "must not persist" },
+      93,
+    );
     finishRemoval();
     const [leaveResponse, sendAck] = await Promise.all([leave, send]);
     expect(leaveResponse.status).toBe(200);
