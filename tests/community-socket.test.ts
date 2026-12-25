@@ -100,6 +100,10 @@ function emitWithAck(
   );
 }
 
+function emitWithoutAck(socket: WebSocket, event: string, payload: unknown): void {
+  socket.send(`42${JSON.stringify([event, payload])}`);
+}
+
 describe("Community Socket.IO", () => {
   let server: ReturnType<typeof createServer>;
   let io: ReturnType<typeof createCommunitySocketServer>;
@@ -167,6 +171,86 @@ describe("Community Socket.IO", () => {
     const result = await open(token("member-member"));
     expect(result.connected).toBe(true);
     result.socket.close();
+  });
+
+  it("handles join, send, and leave events without acknowledgement callbacks", async () => {
+    const member = await open(token("member-member"));
+    emitWithoutAck(member.socket, "community:join", { communityId: "invalid" });
+    emitWithoutAck(member.socket, "community:message:send", {
+      communityId,
+      clientMessageId: "invalid-fire-and-forget",
+      body: " ",
+    });
+    emitWithoutAck(member.socket, "community:join", { communityId });
+    await vi.waitFor(async () => {
+      expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(1);
+    });
+
+    emitWithoutAck(member.socket, "community:message:send", {
+      communityId,
+      clientMessageId: "fire-and-forget",
+      body: "hello",
+    });
+    await vi.waitFor(() => expect(messageModel.create).toHaveBeenCalledOnce());
+
+    emitWithoutAck(member.socket, "community:leave", { communityId });
+    await vi.waitFor(async () => {
+      expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(0);
+    });
+  });
+
+  it("waits for room leave to complete before acknowledging success", async () => {
+    const member = await open(token("member-member"));
+    await emitWithAck(member.socket, "community:join", { communityId }, 101);
+    const serverSocket = [...io.of("/").sockets.values()].find((candidate) =>
+      candidate.rooms.has("community-user:member-member"),
+    );
+    expect(serverSocket).toBeDefined();
+    const originalLeave = serverSocket!.leave.bind(serverSocket!);
+    let releaseLeave!: () => void;
+    const leaveBlocked = new Promise<void>((resolve) => {
+      releaseLeave = resolve;
+    });
+    let reportStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    vi.spyOn(serverSocket!, "leave").mockImplementation(async (room) => {
+      reportStarted();
+      await leaveBlocked;
+      await originalLeave(room);
+    });
+
+    let ackReceived = false;
+    const leaveAck = emitWithAck(member.socket, "community:leave", { communityId }, 102).then(
+      (ack) => {
+        ackReceived = true;
+        return ack;
+      },
+    );
+    await started;
+    expect(ackReceived).toBe(false);
+    expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(1);
+    releaseLeave();
+    expect(await leaveAck).toMatchObject({ ok: true, data: {} });
+    expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(0);
+  });
+
+  it("reports a room leave failure without acknowledging success", async () => {
+    const member = await open(token("member-member"));
+    await emitWithAck(member.socket, "community:join", { communityId }, 103);
+    const serverSocket = [...io.of("/").sockets.values()].find((candidate) =>
+      candidate.rooms.has("community-user:member-member"),
+    );
+    expect(serverSocket).toBeDefined();
+    vi.spyOn(serverSocket!, "leave").mockRejectedValue(new Error("adapter leave failed"));
+
+    const ack = await emitWithAck(member.socket, "community:leave", { communityId }, 104);
+    expect(ack).toMatchObject({
+      ok: false,
+      error: { code: "INTERNAL", message: "The room could not be left." },
+    });
+    expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(1);
   });
 
   it.each([

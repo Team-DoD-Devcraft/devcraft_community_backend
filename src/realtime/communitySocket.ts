@@ -14,13 +14,11 @@ interface CommunitySocketData {
   user: AuthenticatedUser;
 }
 
-interface Ack {
-  (
-    result:
-      | { ok: true; data: { message?: unknown } }
-      | { ok: false; error: { code: string; message: string } },
-  ): void;
-}
+type AckResult =
+  | { ok: true; data: { message?: unknown } }
+  | { ok: false; error: { code: string; message: string } };
+
+type Ack = (result: AckResult) => void;
 
 type CommunitySocket = Socket<
   Record<string, (...args: never[]) => void>,
@@ -76,8 +74,12 @@ function limited(key: string, maximum: number, windowMs: number): boolean {
   return current.count > maximum;
 }
 
-function fail(ack: Ack, code: string, message: string): void {
-  ack({ ok: false, error: { code, message } });
+function respond(ack: Ack | undefined, result: AckResult): void {
+  if (typeof ack === "function") ack(result);
+}
+
+function fail(ack: Ack | undefined, code: string, message: string): void {
+  respond(ack, { ok: false, error: { code, message } });
 }
 
 function parseCommunityId(payload: unknown): string | null {
@@ -134,7 +136,7 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
     const user = socketUser(socket);
     void socket.join(userRoomFor(user.id));
 
-    socket.on("community:join", async (payload: unknown, ack: Ack) => {
+    socket.on("community:join", async (payload: unknown, ack?: Ack) => {
       if (limited(`join:${user.id}`, 30, 10_000))
         return fail(ack, "RATE_LIMITED", "Too many room requests.");
       const communityId = parseCommunityId(payload);
@@ -148,22 +150,26 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
           if (access === "forbidden")
             return fail(ack, "FORBIDDEN", "You are not a member of this community.");
           await socket.join(roomFor(communityId));
-          ack({ ok: true, data: {} });
+          respond(ack, { ok: true, data: {} });
         });
       } catch {
         fail(ack, "INTERNAL", "The room could not be joined.");
       }
     });
 
-    socket.on("community:leave", (payload: unknown, ack: Ack) => {
+    socket.on("community:leave", async (payload: unknown, ack?: Ack) => {
       const communityId = parseCommunityId(payload);
       if (!communityId)
         return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
-      void socket.leave(roomFor(communityId));
-      ack({ ok: true, data: {} });
+      try {
+        await socket.leave(roomFor(communityId));
+        respond(ack, { ok: true, data: {} });
+      } catch {
+        fail(ack, "INTERNAL", "The room could not be left.");
+      }
     });
 
-    socket.on("community:message:send", async (payload: unknown, ack: Ack) => {
+    socket.on("community:message:send", async (payload: unknown, ack?: Ack) => {
       if (limited(`send:${user.id}`, 10, 10_000))
         return fail(ack, "RATE_LIMITED", "Please wait before sending another message.");
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -214,7 +220,7 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
             clientMessageId,
           }).lean();
           if (existing) {
-            ack({ ok: true, data: { message: existing } });
+            respond(ack, { ok: true, data: { message: existing } });
             return;
           }
           let message;
@@ -235,11 +241,11 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
               clientMessageId,
             }).lean();
             if (!duplicate) throw error;
-            ack({ ok: true, data: { message: duplicate } });
+            respond(ack, { ok: true, data: { message: duplicate } });
             return;
           }
           io.to(roomFor(communityId)).emit("community:message:new", message);
-          ack({ ok: true, data: { message } });
+          respond(ack, { ok: true, data: { message } });
         });
       } catch {
         fail(ack, "INTERNAL", "The message could not be sent.");
