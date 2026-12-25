@@ -243,18 +243,21 @@ router.put("/:id/membership", authenticate, async (req, res, next) => {
     return;
   }
   try {
-    const community = await Community.findByIdAndUpdate(
-      communityId,
-      { $addToSet: { memberIds: req.authUser!.id } },
-      { new: true },
-    ).lean();
-    if (!community) {
-      res.status(404).json({ success: false, message: "Community not found." });
-      return;
-    }
-    res.status(200).json({
-      success: true,
-      data: toCommunity(community as CommunityDocument & { _id: unknown }),
+    const userId = req.authUser!.id;
+    await withCommunityMembershipLock(communityId, userId, async () => {
+      const community = await Community.findByIdAndUpdate(
+        communityId,
+        { $addToSet: { memberIds: userId } },
+        { new: true },
+      ).lean();
+      if (!community) {
+        res.status(404).json({ success: false, message: "Community not found." });
+        return;
+      }
+      res.status(200).json({
+        success: true,
+        data: toCommunity(community as CommunityDocument & { _id: unknown }),
+      });
     });
   } catch (error) {
     next(error);
@@ -301,44 +304,47 @@ router.get("/:id/messages", authenticate, async (req, res, next) => {
     return;
   }
   try {
-    if (!(await requireMembership(communityId, req.authUser!.id))) {
-      res
-        .status(403)
-        .json({ success: false, message: "Join this community to view its messages." });
-      return;
-    }
-    const limit = parsePositiveInteger(req.query.limit, MAX_PAGE_SIZE, MAX_PAGE_SIZE);
-    const cursor = req.query.before === undefined ? null : decodeMessageCursor(req.query.before);
-    if (limit === null) {
-      res.status(400).json({
-        success: false,
-        message: "limit must be a positive integer no greater than 50.",
+    const userId = req.authUser!.id;
+    await withCommunityMembershipLock(communityId, userId, async () => {
+      if (!(await requireMembership(communityId, userId))) {
+        res
+          .status(403)
+          .json({ success: false, message: "Join this community to view its messages." });
+        return;
+      }
+      const limit = parsePositiveInteger(req.query.limit, MAX_PAGE_SIZE, MAX_PAGE_SIZE);
+      const cursor = req.query.before === undefined ? null : decodeMessageCursor(req.query.before);
+      if (limit === null) {
+        res.status(400).json({
+          success: false,
+          message: "limit must be a positive integer no greater than 50.",
+        });
+        return;
+      }
+      if (req.query.before !== undefined && !cursor) {
+        res.status(400).json({ success: false, message: "before must be a valid message cursor." });
+        return;
+      }
+      const filter: Record<string, unknown> = { communityId: new Types.ObjectId(communityId) };
+      if (cursor) {
+        filter.$or = [
+          { createdAt: { $lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, _id: { $lt: new Types.ObjectId(cursor.id) } },
+        ];
+      }
+      const fetched = await CommunityMessage.find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1)
+        .lean();
+      const hasMore = fetched.length > limit;
+      const newestFirst = fetched.slice(0, limit);
+      const oldestMessage = newestFirst.at(-1);
+      const nextCursor = hasMore && oldestMessage ? encodeMessageCursor(oldestMessage) : null;
+      res.status(200).json({
+        success: true,
+        data: newestFirst.reverse(),
+        pagination: { limit, hasMore, nextCursor },
       });
-      return;
-    }
-    if (req.query.before !== undefined && !cursor) {
-      res.status(400).json({ success: false, message: "before must be a valid message cursor." });
-      return;
-    }
-    const filter: Record<string, unknown> = { communityId: new Types.ObjectId(communityId) };
-    if (cursor) {
-      filter.$or = [
-        { createdAt: { $lt: cursor.createdAt } },
-        { createdAt: cursor.createdAt, _id: { $lt: new Types.ObjectId(cursor.id) } },
-      ];
-    }
-    const fetched = await CommunityMessage.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .limit(limit + 1)
-      .lean();
-    const hasMore = fetched.length > limit;
-    const newestFirst = fetched.slice(0, limit);
-    const oldestMessage = newestFirst.at(-1);
-    const nextCursor = hasMore && oldestMessage ? encodeMessageCursor(oldestMessage) : null;
-    res.status(200).json({
-      success: true,
-      data: newestFirst.reverse(),
-      pagination: { limit, hasMore, nextCursor },
     });
   } catch (error) {
     next(error);
@@ -353,23 +359,26 @@ router.post("/:id/messages", authenticate, async (req, res, next) => {
     return;
   }
   try {
-    if (!(await requireMembership(communityId, req.authUser!.id))) {
-      res.status(403).json({ success: false, message: "Join this community to send messages." });
-      return;
-    }
-    const body = req.body as Record<string, unknown>;
-    const message = parseOptionalText(body?.body, 500);
-    if (!message) {
-      res.status(400).json({ success: false, message: "body must contain 1 to 500 characters." });
-      return;
-    }
-    const created = await CommunityMessage.create({
-      communityId: new Types.ObjectId(communityId),
-      authorId: req.authUser!.id,
-      authorName: req.authUser!.name?.trim() || "Community member",
-      body: message,
+    const userId = req.authUser!.id;
+    await withCommunityMembershipLock(communityId, userId, async () => {
+      if (!(await requireMembership(communityId, userId))) {
+        res.status(403).json({ success: false, message: "Join this community to send messages." });
+        return;
+      }
+      const body = req.body as Record<string, unknown>;
+      const message = parseOptionalText(body?.body, 500);
+      if (!message) {
+        res.status(400).json({ success: false, message: "body must contain 1 to 500 characters." });
+        return;
+      }
+      const created = await CommunityMessage.create({
+        communityId: new Types.ObjectId(communityId),
+        authorId: userId,
+        authorName: req.authUser!.name?.trim() || "Community member",
+        body: message,
+      });
+      res.status(201).json({ success: true, data: created as CommunityMessageDocument });
     });
-    res.status(201).json({ success: true, data: created as CommunityMessageDocument });
   } catch (error) {
     next(error);
   }

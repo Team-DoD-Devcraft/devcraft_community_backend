@@ -24,7 +24,9 @@ process.env.AUTH_JWT_PUBLIC_KEY = publicKey.export({ type: "spki", format: "pem"
 process.env.AUTH_JWT_ISSUER = issuer;
 process.env.AUTH_JWT_AUDIENCE = audience;
 
-const { createCommunitySocketServer } = await import("../src/realtime/communitySocket.js");
+const { createCommunitySocketServer, withCommunityMembershipLock } = await import(
+  "../src/realtime/communitySocket.js"
+);
 const { default: app } = await import("../src/app.js");
 
 function token(
@@ -129,6 +131,8 @@ describe("Community Socket.IO", () => {
         lean: async () => {
           const pull = update.$pull as { memberIds?: string } | undefined;
           if (pull?.memberIds) revokedUsers.add(pull.memberIds);
+          const add = update.$addToSet as { memberIds?: string } | undefined;
+          if (add?.memberIds) revokedUsers.delete(add.memberIds);
           return {
             _id: communityId,
             slug: "chat",
@@ -251,6 +255,39 @@ describe("Community Socket.IO", () => {
       error: { code: "INTERNAL", message: "The room could not be left." },
     });
     expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(1);
+  });
+
+  it("releases a Community membership lock after an operation fails", async () => {
+    let releaseOperation!: () => void;
+    const operationBlocked = new Promise<void>((resolve) => {
+      releaseOperation = resolve;
+    });
+    let reportStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    const failingOperation = withCommunityMembershipLock(communityId, "lock-release-user", async () => {
+      reportStarted();
+      await operationBlocked;
+      throw new Error("simulated operation failure");
+    });
+    await started;
+
+    let subsequentOperationRan = false;
+    const subsequentOperation = withCommunityMembershipLock(
+      communityId,
+      "lock-release-user",
+      async () => {
+        subsequentOperationRan = true;
+        return "completed";
+      },
+    );
+    expect(subsequentOperationRan).toBe(false);
+    releaseOperation();
+
+    await expect(failingOperation).rejects.toThrow("simulated operation failure");
+    await expect(subsequentOperation).resolves.toBe("completed");
+    expect(subsequentOperationRan).toBe(true);
   });
 
   it.each([

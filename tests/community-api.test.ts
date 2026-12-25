@@ -1,3 +1,4 @@
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { generateKeyPairSync, sign } from "node:crypto";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +49,33 @@ process.env.AUTH_JWT_ISSUER = issuer;
 process.env.AUTH_JWT_AUDIENCE = audience;
 
 const { default: app } = await import("../src/app.js");
+
+async function startApiServer(): Promise<Server> {
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return server;
+}
+
+function waitForApiRequest(server: Server, method: string, path: string): Promise<void> {
+  return new Promise((resolve) => {
+    const listener = (requestMessage: IncomingMessage) => {
+      const originalUrl = (requestMessage as IncomingMessage & { originalUrl?: string })
+        .originalUrl;
+      if (requestMessage.method !== method || originalUrl !== path) return;
+      server.off("request", listener);
+      resolve();
+    };
+    server.on("request", listener);
+  });
+}
+
+async function closeApiServer(server: Server): Promise<void> {
+  const closed = new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+  server.closeAllConnections();
+  await closed;
+}
 
 function query(result: unknown) {
   const chain = {
@@ -106,6 +134,26 @@ function messageCursor(message: { _id: string; createdAt: Date }) {
   return Buffer.from(
     JSON.stringify({ createdAt: message.createdAt.toISOString(), id: message._id }),
   ).toString("base64url");
+}
+
+function pauseMembershipRemoval(onRemoved: () => void) {
+  let releaseRemoval!: () => void;
+  const removalBlocked = new Promise<void>((resolve) => {
+    releaseRemoval = resolve;
+  });
+  let reportStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    reportStarted = resolve;
+  });
+  communityModel.findByIdAndUpdate.mockImplementationOnce(() => ({
+    lean: async () => {
+      reportStarted();
+      await removalBlocked;
+      onRemoved();
+      return community;
+    },
+  }));
+  return { started, release: releaseRemoval };
 }
 
 beforeEach(() => {
@@ -309,5 +357,124 @@ describe("Community API", () => {
         body: "Hello everyone!",
       }),
     );
+  });
+
+  it("serializes REST history reads after a completed membership removal", async () => {
+    let revoked = false;
+    communityModel.exists.mockImplementation(async (filter: Record<string, unknown>) =>
+      "memberIds" in filter ? !revoked : true,
+    );
+    const removal = pauseMembershipRemoval(() => {
+      revoked = true;
+    });
+    const apiServer = await startApiServer();
+    try {
+      const leave = request(apiServer)
+        .delete(`/api/communities/${community._id}/membership`)
+        .set("Authorization", `Bearer ${token()}`)
+        .then((response) => response);
+      await removal.started;
+
+      const historyPath = `/api/communities/${community._id}/messages`;
+      const historyArrived = waitForApiRequest(apiServer, "GET", historyPath);
+      const history = request(apiServer)
+        .get(historyPath)
+        .set("Authorization", `Bearer ${token()}`)
+        .then((response) => response);
+      await historyArrived;
+      expect(communityModel.exists).not.toHaveBeenCalled();
+      removal.release();
+
+      const [leaveResponse, historyResponse] = await Promise.all([leave, history]);
+      expect(leaveResponse.status).toBe(200);
+      expect(historyResponse.status).toBe(403);
+      expect(messageModel.find).not.toHaveBeenCalled();
+    } finally {
+      removal.release();
+      await closeApiServer(apiServer);
+    }
+  });
+
+  it("does not create a REST message queued behind a completed membership removal", async () => {
+    let revoked = false;
+    communityModel.exists.mockImplementation(async (filter: Record<string, unknown>) =>
+      "memberIds" in filter ? !revoked : true,
+    );
+    const removal = pauseMembershipRemoval(() => {
+      revoked = true;
+    });
+    const apiServer = await startApiServer();
+    try {
+      const leave = request(apiServer)
+        .delete(`/api/communities/${community._id}/membership`)
+        .set("Authorization", `Bearer ${token()}`)
+        .then((response) => response);
+      await removal.started;
+
+      const messagePath = `/api/communities/${community._id}/messages`;
+      const postArrived = waitForApiRequest(apiServer, "POST", messagePath);
+      const post = request(apiServer)
+        .post(messagePath)
+        .set("Authorization", `Bearer ${token()}`)
+        .send({ body: "must not be created" })
+        .then((response) => response);
+      await postArrived;
+      expect(communityModel.exists).not.toHaveBeenCalled();
+      removal.release();
+
+      const [leaveResponse, postResponse] = await Promise.all([leave, post]);
+      expect(leaveResponse.status).toBe(200);
+      expect(postResponse.status).toBe(403);
+      expect(messageModel.create).not.toHaveBeenCalled();
+    } finally {
+      removal.release();
+      await closeApiServer(apiServer);
+    }
+  });
+
+  it("serializes membership addition after membership removal", async () => {
+    let revoked = false;
+    communityModel.exists.mockImplementation(async (filter: Record<string, unknown>) =>
+      "memberIds" in filter ? !revoked : true,
+    );
+    communityModel.findByIdAndUpdate.mockImplementation(
+      (_id: string, update: Record<string, unknown>) => ({
+        lean: async () => {
+          if ("$pull" in update) revoked = true;
+          if ("$addToSet" in update) revoked = false;
+          return community;
+        },
+      }),
+    );
+    const removal = pauseMembershipRemoval(() => {
+      revoked = true;
+    });
+    const apiServer = await startApiServer();
+    try {
+      const leave = request(apiServer)
+        .delete(`/api/communities/${community._id}/membership`)
+        .set("Authorization", `Bearer ${token()}`)
+        .then((response) => response);
+      await removal.started;
+
+      const membershipPath = `/api/communities/${community._id}/membership`;
+      const joinArrived = waitForApiRequest(apiServer, "PUT", membershipPath);
+      const join = request(apiServer)
+        .put(membershipPath)
+        .set("Authorization", `Bearer ${token()}`)
+        .then((response) => response);
+      await joinArrived;
+      expect(communityModel.findByIdAndUpdate).toHaveBeenCalledOnce();
+      removal.release();
+
+      const [leaveResponse, joinResponse] = await Promise.all([leave, join]);
+      expect(leaveResponse.status).toBe(200);
+      expect(joinResponse.status).toBe(200);
+      expect(communityModel.findByIdAndUpdate).toHaveBeenCalledTimes(2);
+      expect(revoked).toBe(false);
+    } finally {
+      removal.release();
+      await closeApiServer(apiServer);
+    }
   });
 });
