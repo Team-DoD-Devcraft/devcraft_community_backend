@@ -10,6 +10,18 @@ declare global {
   }
 }
 
+export interface AuthenticatedUser {
+  id: string;
+  name?: string;
+}
+
+export class AuthenticationConfigurationError extends Error {
+  constructor() {
+    super("JWT authentication is not configured.");
+    this.name = "AuthenticationConfigurationError";
+  }
+}
+
 function decodePart(value: string): Buffer {
   return Buffer.from(value, "base64url");
 }
@@ -18,16 +30,9 @@ function unauthorized(res: Response): void {
   res.status(401).json({ success: false, message: "A valid bearer token is required." });
 }
 
-export function authenticate(req: Request, res: Response, next: NextFunction): void {
-  const authorization = req.get("authorization");
-  const token = authorization?.match(/^Bearer ([^\s]+)$/i)?.[1];
-  if (!token) {
-    unauthorized(res);
-    return;
-  }
+export function verifyAccessToken(token: string): AuthenticatedUser | null {
   if (!config.authJwtPublicKey || !config.authJwtIssuer || !config.authJwtAudience) {
-    res.status(503).json({ success: false, message: "Blog authentication is not configured." });
-    return;
+    throw new AuthenticationConfigurationError();
   }
 
   try {
@@ -71,12 +76,36 @@ export function authenticate(req: Request, res: Response, next: NextFunction): v
       decodePart(encodedSignature),
     );
     if (!signatureValid) throw new Error("Invalid token signature");
-    req.authUser = {
+    return {
       id: claims.sub,
       ...(typeof claims.name === "string" ? { name: claims.name } : {}),
     };
-    next();
   } catch {
+    return null;
+  }
+}
+
+export function authenticate(req: Request, res: Response, next: NextFunction): void {
+  const authorization = req.get("authorization");
+  const token = authorization?.match(/^Bearer ([^\s]+)$/i)?.[1];
+  if (!token) {
+    unauthorized(res);
+    return;
+  }
+
+  try {
+    const user = verifyAccessToken(token);
+    if (!user) {
+      unauthorized(res);
+      return;
+    }
+    req.authUser = user;
+    next();
+  } catch (error) {
+    if (error instanceof AuthenticationConfigurationError) {
+      res.status(503).json({ success: false, message: "Blog authentication is not configured." });
+      return;
+    }
     unauthorized(res);
   }
 }
