@@ -24,9 +24,8 @@ process.env.AUTH_JWT_PUBLIC_KEY = publicKey.export({ type: "spki", format: "pem"
 process.env.AUTH_JWT_ISSUER = issuer;
 process.env.AUTH_JWT_AUDIENCE = audience;
 
-const { createCommunitySocketServer, withCommunityMembershipLock } = await import(
-  "../src/realtime/communitySocket.js"
-);
+const { createCommunitySocketServer, withCommunityMembershipLock } =
+  await import("../src/realtime/communitySocket.js");
 const { default: app } = await import("../src/app.js");
 
 function token(
@@ -266,11 +265,15 @@ describe("Community Socket.IO", () => {
     const started = new Promise<void>((resolve) => {
       reportStarted = resolve;
     });
-    const failingOperation = withCommunityMembershipLock(communityId, "lock-release-user", async () => {
-      reportStarted();
-      await operationBlocked;
-      throw new Error("simulated operation failure");
-    });
+    const failingOperation = withCommunityMembershipLock(
+      communityId,
+      "lock-release-user",
+      async () => {
+        reportStarted();
+        await operationBlocked;
+        throw new Error("simulated operation failure");
+      },
+    );
     await started;
 
     let subsequentOperationRan = false;
