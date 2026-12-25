@@ -471,6 +471,82 @@ describe("Community Socket.IO", () => {
     expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(1);
   });
 
+  it("does not report REST leave success or deliver Community messages when socket eviction fails", async () => {
+    const userId = `member-member-eviction-${crypto.randomUUID()}`;
+    const otherCommunityId = "665000000000000000000002";
+    const member = await open(token(userId));
+    const sender = await open(token(`member-member-sender-${crypto.randomUUID()}`));
+    await emitWithAck(member.socket, "community:join", { communityId }, 105);
+    await emitWithAck(member.socket, "community:join", { communityId: otherCommunityId }, 106);
+    await emitWithAck(sender.socket, "community:join", { communityId }, 107);
+
+    const adapter = io.of("/").adapter;
+    const originalDel = adapter.del.bind(adapter);
+    const failedRoom = `community:${communityId}`;
+    const delSpy = vi.spyOn(adapter, "del").mockImplementation((socketId, room) => {
+      if (room === failedRoom) throw new Error("simulated room eviction failure");
+      return originalDel(socketId, room);
+    });
+    const response = await request(app)
+      .delete(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token(userId)}`);
+    expect(response.status).toBe(500);
+    expect(await io.in(failedRoom).allSockets()).toHaveLength(2);
+    delSpy.mockRestore();
+
+    const targetRoomDelivery = waitForMessage(member.socket, (value) =>
+      value.includes("target-room-after-eviction-error"),
+    );
+    const sendAck = await emitWithAck(
+      sender.socket,
+      "community:message:send",
+      {
+        communityId,
+        clientMessageId: "after-eviction-error",
+        body: "target-room-after-eviction-error",
+      },
+      108,
+    );
+    expect(sendAck).toMatchObject({ ok: true });
+    await expect(targetRoomDelivery).rejects.toThrow("Socket message timed out.");
+
+    const otherRoomDelivery = waitForMessage(member.socket, (value) =>
+      value.includes("other-room-after-eviction-error"),
+    );
+    const otherRoomAck = await emitWithAck(
+      sender.socket,
+      "community:message:send",
+      {
+        communityId: otherCommunityId,
+        clientMessageId: "other-room-after-eviction-error",
+        body: "other-room-after-eviction-error",
+      },
+      109,
+    );
+    expect(otherRoomAck).toMatchObject({ ok: true });
+    expect(await otherRoomDelivery).toContain("other-room-after-eviction-error");
+
+    const rejoined = await request(app)
+      .put(`/api/communities/${communityId}/membership`)
+      .set("Authorization", `Bearer ${token(userId)}`);
+    expect(rejoined.status).toBe(200);
+    const deliveryAfterRejoin = waitForMessage(member.socket, (value) =>
+      value.includes("target-room-after-rejoin"),
+    );
+    const rejoinMessageAck = await emitWithAck(
+      sender.socket,
+      "community:message:send",
+      {
+        communityId,
+        clientMessageId: "target-room-after-rejoin",
+        body: "target-room-after-rejoin",
+      },
+      110,
+    );
+    expect(rejoinMessageAck).toMatchObject({ ok: true });
+    expect(await deliveryAfterRejoin).toContain("target-room-after-rejoin");
+  });
+
   it("keeps other Community room delivery after membership is removed", async () => {
     const member = await open(token("member-member"));
     const otherCommunityId = "665000000000000000000002";
@@ -544,16 +620,28 @@ describe("Community Socket.IO", () => {
       .set("Authorization", `Bearer ${token(userId)}`)
       .then((response) => response);
     await started;
+    const serverSocket = [...io.of("/").sockets.values()][0];
+    if (!serverSocket) throw new Error("Expected the connected Community socket.");
+    let reportSendReachedServer!: () => void;
+    const sendReachedServer = new Promise<void>((resolve) => {
+      reportSendReachedServer = resolve;
+    });
+    serverSocket.onAny((event) => {
+      if (event === "community:message:send") reportSendReachedServer();
+    });
     const send = emitWithAck(
       member.socket,
       "community:message:send",
       { communityId, clientMessageId: "racing-message", body: "must not persist" },
       93,
     );
+    await sendReachedServer;
+    expect(messageModel.findOne).not.toHaveBeenCalled();
     finishRemoval();
     const [leaveResponse, sendAck] = await Promise.all([leave, send]);
     expect(leaveResponse.status).toBe(200);
     expect(sendAck).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+    expect(revokedUsers.has(userId)).toBe(true);
     expect(messageModel.create).not.toHaveBeenCalled();
     expect(await io.in(`community:${communityId}`).allSockets()).toHaveLength(0);
   });

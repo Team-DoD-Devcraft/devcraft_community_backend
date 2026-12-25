@@ -31,6 +31,7 @@ const roomFor = (communityId: string) => `community:${communityId}`;
 const userRoomFor = (userId: string) => `community-user:${userId}`;
 const rateWindows = new Map<string, { startedAt: number; count: number }>();
 const membershipLocks = new Map<string, Promise<void>>();
+const blockedBroadcastUsers = new Map<string, Set<string>>();
 let activeIo: Server | null = null;
 
 export async function withCommunityMembershipLock<T>(
@@ -61,6 +62,32 @@ export async function evictCommunityMemberSockets(
 ): Promise<void> {
   if (!activeIo) return;
   await activeIo.in(userRoomFor(userId)).socketsLeave(roomFor(communityId));
+}
+
+export function blockCommunityMemberBroadcasts(communityId: string, userId: string): void {
+  const users = blockedBroadcastUsers.get(communityId) ?? new Set<string>();
+  users.add(userId);
+  blockedBroadcastUsers.set(communityId, users);
+}
+
+export function allowCommunityMemberBroadcasts(communityId: string, userId: string): void {
+  const users = blockedBroadcastUsers.get(communityId);
+  if (!users) return;
+  users.delete(userId);
+  if (users.size === 0) blockedBroadcastUsers.delete(communityId);
+}
+
+function broadcastCommunityMessage(
+  io: Server,
+  communityId: string,
+  message: unknown,
+): void {
+  const blockedUsers = blockedBroadcastUsers.get(communityId);
+  const room = io.to(roomFor(communityId));
+  const broadcast = blockedUsers?.size
+    ? room.except([...blockedUsers].map(userRoomFor))
+    : room;
+  broadcast.emit("community:message:new", message);
 }
 
 function limited(key: string, maximum: number, windowMs: number): boolean {
@@ -244,7 +271,7 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
             respond(ack, { ok: true, data: { message: duplicate } });
             return;
           }
-          io.to(roomFor(communityId)).emit("community:message:new", message);
+          broadcastCommunityMessage(io, communityId, message);
           respond(ack, { ok: true, data: { message } });
         });
       } catch {

@@ -7,6 +7,8 @@ import {
   type CommunityMessageDocument,
 } from "../models/communityMessage.model.js";
 import {
+  allowCommunityMemberBroadcasts,
+  blockCommunityMemberBroadcasts,
   evictCommunityMemberSockets,
   withCommunityMembershipLock,
 } from "../realtime/communitySocket.js";
@@ -254,6 +256,7 @@ router.put("/:id/membership", authenticate, async (req, res, next) => {
         res.status(404).json({ success: false, message: "Community not found." });
         return;
       }
+      allowCommunityMemberBroadcasts(communityId, userId);
       res.status(200).json({
         success: true,
         data: toCommunity(community as CommunityDocument & { _id: unknown }),
@@ -271,17 +274,29 @@ router.delete("/:id/membership", authenticate, async (req, res, next) => {
     return;
   }
   try {
-    await withCommunityMembershipLock(communityId, req.authUser!.id, async () => {
-      const community = await Community.findByIdAndUpdate(
-        communityId,
-        { $pull: { memberIds: req.authUser!.id } },
-        { new: true },
-      ).lean();
+    const userId = req.authUser!.id;
+    await withCommunityMembershipLock(communityId, userId, async () => {
+      blockCommunityMemberBroadcasts(communityId, userId);
+      let community: (CommunityDocument & { _id: unknown }) | null;
+      try {
+        community = (await Community.findByIdAndUpdate(
+          communityId,
+          { $pull: { memberIds: userId } },
+          { new: true },
+        ).lean()) as (CommunityDocument & { _id: unknown }) | null;
+      } catch (error) {
+        allowCommunityMemberBroadcasts(communityId, userId);
+        throw error;
+      }
       if (!community) {
+        allowCommunityMemberBroadcasts(communityId, userId);
         res.status(404).json({ success: false, message: "Community not found." });
         return;
       }
-      await evictCommunityMemberSockets(communityId, req.authUser!.id);
+      // Keep the broadcast block if eviction fails: the database membership is
+      // already gone, so those sockets must not receive later Community events.
+      await evictCommunityMemberSockets(communityId, userId);
+      allowCommunityMemberBroadcasts(communityId, userId);
       res.status(200).json({
         success: true,
         data: toCommunity(community as CommunityDocument & { _id: unknown }),
