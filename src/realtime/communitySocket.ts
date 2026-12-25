@@ -83,7 +83,9 @@ function fail(ack: Ack, code: string, message: string): void {
 function parseCommunityId(payload: unknown): string | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const id = (payload as { communityId?: unknown }).communityId;
-  return typeof id === "string" && isValidObjectId(id) ? new Types.ObjectId(id).toString() : null;
+  return typeof id === "string" && isValidObjectId(id)
+    ? new Types.ObjectId(id).toString()
+    : null;
 }
 
 async function authorizeMembership(
@@ -91,7 +93,9 @@ async function authorizeMembership(
   userId: string,
 ): Promise<"ok" | "missing" | "forbidden"> {
   if (!(await Community.exists({ _id: communityId }))) return "missing";
-  return (await Community.exists({ _id: communityId, memberIds: userId })) ? "ok" : "forbidden";
+  return (await Community.exists({ _id: communityId, memberIds: userId }))
+    ? "ok"
+    : "forbidden";
 }
 
 function socketUser(socket: CommunitySocket): AuthenticatedUser {
@@ -134,11 +138,13 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
       if (limited(`join:${user.id}`, 30, 10_000))
         return fail(ack, "RATE_LIMITED", "Too many room requests.");
       const communityId = parseCommunityId(payload);
-      if (!communityId) return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
+      if (!communityId)
+        return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
       try {
         await withCommunityMembershipLock(communityId, user.id, async () => {
           const access = await authorizeMembership(communityId, user.id);
-          if (access === "missing") return fail(ack, "NOT_FOUND", "Community not found.");
+          if (access === "missing")
+            return fail(ack, "NOT_FOUND", "Community not found.");
           if (access === "forbidden")
             return fail(ack, "FORBIDDEN", "You are not a member of this community.");
           await socket.join(roomFor(communityId));
@@ -151,7 +157,8 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
 
     socket.on("community:leave", (payload: unknown, ack: Ack) => {
       const communityId = parseCommunityId(payload);
-      if (!communityId) return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
+      if (!communityId)
+        return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
       void socket.leave(roomFor(communityId));
       ack({ ok: true, data: {} });
     });
@@ -162,29 +169,43 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         return fail(ack, "INVALID_ARGUMENT", "A message payload is required.");
       }
-      const input = payload as { communityId?: unknown; clientMessageId?: unknown; body?: unknown };
+      const input = payload as {
+        communityId?: unknown;
+        clientMessageId?: unknown;
+        body?: unknown;
+      };
       const communityId =
         typeof input.communityId === "string" && isValidObjectId(input.communityId)
           ? new Types.ObjectId(input.communityId).toString()
           : null;
-      if (!communityId) return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
+      if (!communityId)
+        return fail(ack, "INVALID_ARGUMENT", "A valid communityId is required.");
       if (
         typeof input.clientMessageId !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(input.clientMessageId)
       ) {
-        return fail(ack, "INVALID_ARGUMENT", "clientMessageId must be 1 to 128 safe characters.");
+        return fail(
+          ack,
+          "INVALID_ARGUMENT",
+          "clientMessageId must be 1 to 128 safe characters.",
+        );
       }
       const clientMessageId = input.clientMessageId;
       if (typeof input.body !== "string")
         return fail(ack, "INVALID_ARGUMENT", "body must be a string.");
       const body = input.body.trim();
       if (!body || body.length > 500)
-        return fail(ack, "INVALID_ARGUMENT", "body must contain 1 to 500 characters.");
+        return fail(
+          ack,
+          "INVALID_ARGUMENT",
+          "body must contain 1 to 500 characters.",
+        );
 
       try {
         await withCommunityMembershipLock(communityId, user.id, async () => {
           const access = await authorizeMembership(communityId, user.id);
-          if (access === "missing") return fail(ack, "NOT_FOUND", "Community not found.");
+          if (access === "missing")
+            return fail(ack, "NOT_FOUND", "Community not found.");
           if (access === "forbidden")
             return fail(ack, "FORBIDDEN", "You are not a member of this community.");
           const existing = await CommunityMessage.findOne({
