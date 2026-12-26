@@ -591,12 +591,7 @@ describe("Community Socket.IO", () => {
     const member = await open(token(memberId));
     const outsider = await open(token(outsiderId));
     const memberJoin = await emitWithAck(member.socket, "community:join", { communityId }, 111);
-    const outsiderJoin = await emitWithAck(
-      outsider.socket,
-      "community:join",
-      { communityId },
-      112,
-    );
+    const outsiderJoin = await emitWithAck(outsider.socket, "community:join", { communityId }, 112);
     expect(memberJoin).toMatchObject({ ok: true });
     expect(outsiderJoin).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
 
