@@ -30,9 +30,11 @@ type CommunitySocket = Socket<
 const roomFor = (communityId: string) => `community:${communityId}`;
 const userRoomFor = (userId: string) => `community-user:${userId}`;
 const rateWindows = new Map<string, { startedAt: number; count: number }>();
+const rateWindowCleanupIntervalMs = 10_000;
 const membershipLocks = new Map<string, Promise<void>>();
 const blockedBroadcastUsers = new Map<string, Set<string>>();
 let activeIo: Server | null = null;
+let nextRateWindowCleanupAt = 0;
 
 export async function withCommunityMembershipLock<T>(
   communityId: string,
@@ -77,15 +79,26 @@ export function allowCommunityMemberBroadcasts(communityId: string, userId: stri
   if (users.size === 0) blockedBroadcastUsers.delete(communityId);
 }
 
-function broadcastCommunityMessage(io: Server, communityId: string, message: unknown): void {
+function emitCommunityMessage(io: Server, communityId: string, message: unknown): void {
   const blockedUsers = blockedBroadcastUsers.get(communityId);
   const room = io.to(roomFor(communityId));
   const broadcast = blockedUsers?.size ? room.except([...blockedUsers].map(userRoomFor)) : room;
   broadcast.emit("community:message:new", message);
 }
 
+export function broadcastCommunityMessage(communityId: string, message: unknown): void {
+  if (!activeIo) return;
+  emitCommunityMessage(activeIo, communityId, message);
+}
+
 function limited(key: string, maximum: number, windowMs: number): boolean {
   const now = Date.now();
+  if (now >= nextRateWindowCleanupAt) {
+    for (const [expiredKey, window] of rateWindows) {
+      if (now - window.startedAt >= windowMs) rateWindows.delete(expiredKey);
+    }
+    nextRateWindowCleanupAt = now + rateWindowCleanupIntervalMs;
+  }
   const current = rateWindows.get(key);
   if (!current || now - current.startedAt >= windowMs) {
     rateWindows.set(key, { startedAt: now, count: 1 });
@@ -248,7 +261,7 @@ export function createCommunitySocketServer(httpServer: HttpServer): Server {
             respond(ack, { ok: true, data: { message: duplicate } });
             return;
           }
-          broadcastCommunityMessage(io, communityId, message);
+          emitCommunityMessage(io, communityId, message);
           respond(ack, { ok: true, data: { message } });
         });
       } catch {

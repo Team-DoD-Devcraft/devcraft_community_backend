@@ -585,6 +585,51 @@ describe("Community Socket.IO", () => {
     await expect(aReceives).rejects.toThrow("Socket message timed out.");
   });
 
+  it("broadcasts REST-created messages to authorized sockets only", async () => {
+    const memberId = `member-member-rest-${crypto.randomUUID()}`;
+    const outsiderId = `outsider-rest-${crypto.randomUUID()}`;
+    const member = await open(token(memberId));
+    const outsider = await open(token(outsiderId));
+    const memberJoin = await emitWithAck(member.socket, "community:join", { communityId }, 111);
+    const outsiderJoin = await emitWithAck(
+      outsider.socket,
+      "community:join",
+      { communityId },
+      112,
+    );
+    expect(memberJoin).toMatchObject({ ok: true });
+    expect(outsiderJoin).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+
+    const message = {
+      _id: "665000000000000000000123",
+      communityId,
+      authorId: memberId,
+      authorName: "Verified Member",
+      body: "created through the REST API",
+      createdAt: new Date("2025-01-01T00:00:00.000Z"),
+    };
+    messageModel.create.mockResolvedValueOnce(message);
+
+    const authorizedDelivery = waitForMessage(member.socket, (value) =>
+      value.includes(message.body),
+    );
+    const unauthorizedDelivery = waitForMessage(outsider.socket, (value) =>
+      value.includes(message.body),
+    );
+    const response = await request(app)
+      .post(`/api/communities/${communityId}/messages`)
+      .set("Authorization", `Bearer ${token(memberId)}`)
+      .send({ body: message.body });
+
+    expect(response.status).toBe(201);
+    expect(response.body.data).toMatchObject({ _id: message._id, body: message.body });
+    expect(JSON.parse((await authorizedDelivery).slice(2))).toMatchObject([
+      "community:message:new",
+      { _id: message._id, body: message.body },
+    ]);
+    await expect(unauthorizedDelivery).rejects.toThrow("Socket message timed out.");
+  });
+
   it("serializes a concurrent leave ahead of a queued send", async () => {
     const userId = `member-member-race-${crypto.randomUUID()}`;
     const member = await open(token(userId));

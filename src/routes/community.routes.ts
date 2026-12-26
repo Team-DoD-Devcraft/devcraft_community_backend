@@ -8,6 +8,7 @@ import {
 } from "../models/communityMessage.model.js";
 import {
   allowCommunityMemberBroadcasts,
+  broadcastCommunityMessage,
   blockCommunityMemberBroadcasts,
   evictCommunityMemberSockets,
   withCommunityMembershipLock,
@@ -392,6 +393,7 @@ router.post("/:id/messages", authenticate, async (req, res, next) => {
         authorName: req.authUser!.name?.trim() || "Community member",
         body: message,
       });
+      broadcastCommunityMessage(communityId, created);
       res.status(201).json({ success: true, data: created as CommunityMessageDocument });
     });
   } catch (error) {
