@@ -4,6 +4,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import healthRoutes from "./routes/health.routes.js";
 import blogRoutes from "./routes/blog.routes.js";
+import communityRoutes from "./routes/community.routes.js";
 import { config } from "./config/env.js";
 
 const app = express();
@@ -38,6 +39,7 @@ app.use("/api", apiLimiter);
 
 // Blog routes
 app.use("/api/blogs", blogRoutes);
+app.use("/api/communities", communityRoutes);
 
 app.get("/", (_req, res) => {
   res.status(200).json({
